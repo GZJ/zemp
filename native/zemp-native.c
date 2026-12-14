@@ -7,7 +7,7 @@
 #include "emacs-module.h"
 
 #ifdef _WIN32
-#define EXPORT __declspec(dllexport)
+#define EXPORT /* Both Windows exports are listed in zemp-native.def. */
 #else
 #define EXPORT __attribute__((visibility("default")))
 #endif
@@ -55,20 +55,20 @@ static emacs_value dispatch(emacs_env *e, ptrdiff_t argc, emacs_value *args, voi
 {
     (void)argc;
     (void)data;
-    emacs_value nil = e->intern(e, "nil");
+    emacs_value lisp_nil = e->intern(e, "nil");
     ma_result rc = MA_SUCCESS;
 #define OP(name) e->eq(e, args[0], e->intern(e, name))
     if (OP("close")) {
         close_track();
     } else if (OP("open")) {
         ptrdiff_t size = 0;
-        if (!e->copy_string_contents(e, args[1], NULL, &size)) return nil;
+        if (!e->copy_string_contents(e, args[1], NULL, &size)) return lisp_nil;
         char *path = malloc(size);
         if (!path) rc = MA_OUT_OF_MEMORY;
         else {
             if (!e->copy_string_contents(e, args[1], path, &size)) {
                 free(path);
-                return nil;
+                return lisp_nil;
             }
             rc = strlen(path) + 1 == (size_t)size ? open_track(path) : MA_INVALID_ARGS;
             free(path);
@@ -87,13 +87,13 @@ static emacs_value dispatch(emacs_env *e, ptrdiff_t argc, emacs_value *args, voi
             ma_sound_get_length_in_seconds(&sound, &len);
             emacs_value fields[] = {
                 e->make_float(e, pos), e->make_float(e, len),
-                ma_sound_at_end(&sound) ? e->intern(e, "t") : nil
+                ma_sound_at_end(&sound) ? e->intern(e, "t") : lisp_nil
             };
             return e->funcall(e, e->intern(e, "list"), 3, fields);
         }
     } else if (OP("volume") || OP("seek")) {
         double val = e->extract_float(e, args[1]);
-        if (e->non_local_exit_check(e) != emacs_funcall_exit_return) return nil;
+        if (e->non_local_exit_check(e) != emacs_funcall_exit_return) return lisp_nil;
         if (OP("volume") && val >= 0 && val <= 1)
             ma_sound_set_volume(&sound, (float)val);
         else if (OP("seek") && val >= 0 && val < 1e9)
@@ -106,7 +106,7 @@ static emacs_value dispatch(emacs_env *e, ptrdiff_t argc, emacs_value *args, voi
         emacs_value err = e->funcall(e, e->intern(e, "list"), 1, &msg);
         e->non_local_exit_signal(e, e->intern(e, "error"), err);
     }
-    return nil;
+    return lisp_nil;
 }
 
 EXPORT int emacs_module_init(struct emacs_runtime *runtime)
