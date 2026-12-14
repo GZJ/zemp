@@ -11,40 +11,7 @@
 (defvar zemp-play-mode-table)
 
 (defvar zemp-native-volume 70 "Native playback volume, in percent.")
-(defconst zemp-native--dir
-  (file-name-directory (or load-file-name (locate-library "zemp-player-native"))))
-
-(defun zemp-native--path ()
-  (unless (and module-file-suffix (fboundp 'module-load))
-    (user-error "Native playback needs Emacs built with --with-modules"))
-  (expand-file-name (concat "zemp-native" module-file-suffix)
-                    (expand-file-name (concat "zemp/native-v1/" system-configuration)
-                                      user-emacs-directory)))
-
-(defun zemp-native-install (file checksum)
-  "Install a trusted local module FILE after verifying its SHA-256 CHECKSUM."
-  (interactive "fTrusted Zemp module: \nsExpected SHA-256: ")
-  (let ((target (zemp-native--path)))
-    (when (fboundp 'zemp-native--call)
-      (user-error "Restart Emacs and install before first playback"))
-    (with-temp-buffer
-      (set-buffer-multibyte nil)
-      (insert-file-contents-literally file)
-      (unless (equal (downcase (string-trim checksum)) (secure-hash 'sha256 (current-buffer)))
-        (user-error "Zemp module checksum mismatch"))
-      (make-directory (file-name-directory target) t)
-      (let ((coding-system-for-write 'no-conversion))
-        (write-region (point-min) (point-max) target nil nil nil 'ask)))
-    (message "Installed %s" target)))
-
-(defun zemp-native--load ()
-  (unless (fboundp 'zemp-native--call)
-    (let* ((installed (zemp-native--path))
-           (local (expand-file-name (file-name-nondirectory installed) zemp-native--dir))
-           (file (if (file-readable-p installed) installed local)))
-      (unless (file-readable-p file)
-        (user-error "Use M-x zemp-native-install or M-x zemp-player-package-set"))
-      (module-load file))))
+(require 'zemp-native-manager)
 
 (defun zemp-native--close (timer)
   (cancel-timer timer)

@@ -42,6 +42,8 @@
   :group 'applications
   )
 
+(require 'zemp-native-manager)
+
 (declare-function zemp-pause "zemp-player-mplayer" ())
 (declare-function zemp-resume "zemp-player-mplayer" ())
 (declare-function zemp-player-start "zemp-player-mplayer" (track))

@@ -21,13 +21,40 @@ Use Emacs 30.2 or newer with dynamic module support. Check
 =M-: module-file-suffix= before installing. A nil value means you need
 an Emacs build with =--with-modules= or one of the external players.
 
-After loading Zemp, use =M-x zemp-native-install= with a trusted local
-binary matching your OS and Emacs architecture and its expected SHA-256
-hex digest. Install before first playback. Modules run inside Emacs,
-so verify the source of the binary and digest. The installer never
-downloads or executes a binary. On first play Zemp loads the installed
-module from =zemp/native-v1/<system-configuration>/= under your Emacs
-directory, falling back to a module alongside the native Lisp backend.
+On first playback, Zemp asks before downloading and loading a native
+module from [[https://github.com/GZJ/zemp/releases][GZJ/zemp releases]]. The default VC setup above needs no
+build tools or GitHub account. Downloads use curl if available, otherwise
+Emacs URL support. The module runs inside Emacs. Decline to keep the
+download disabled and use =M-x zemp-player-package-set= to select mpv
+or MPlayer.
+
+The Lisp package pins the native version and SHA-256 for each platform.
+Zemp verifies the download before installation and rechecks the file
+before loading it. Approval is stored per platform in
+=zemp/native-v1/<system-configuration>/github-approved= under the Emacs
+directory. Delete that file to revoke approval for future downloads.
+After a VC upgrade, the first playback in a fresh Emacs session fetches
+a new module only when the pinned version changes. Older versions stay
+on disk. Modules already loaded require a restart to switch.
+
+Both options default to t. Use these settings to disable automatic downloads:
+
+#+begin_src elisp
+(setq zemp-native-auto-install nil
+      zemp-native-auto-update nil)
+#+end_src
+
+- =M-x zemp-native-status= reports installation, approval and loaded path.
+- =M-x zemp-native-install= installs the pinned version. With =C-u=,
+  supply a trusted local module and SHA-256 for an offline installation.
+- =M-x zemp-native-update= installs the version required by your current
+  Lisp checkout. Update Zemp through VC first.
+- =M-x zemp-native-reinstall= replaces a damaged file after verification.
+  Run it before playback if the previous copy is still loaded.
+
+Local builds next to the Lisp backend and manually installed files
+remain available when no managed module or download approval exists.
+These builds are trusted locally and do not receive automatic updates.
 
 To build from a source checkout with CMake 3.18+ and a C11 compiler:
 
@@ -41,7 +68,11 @@ CMake fetches miniaudio 0.11.26 and checks its SHA-256. For offline
 builds place the same upstream =miniaudio.h= in the build directory.
 The included =emacs-module.h= is the GNU Emacs 30.2 module header.
 The GitHub workflow builds artifacts for Linux, Windows and macOS.
-Version tags prepare a draft release with binaries and checksum files.
+Tags matching =v*= prepare a draft release with binaries and checksum files.
+For automatic installation publish the reviewed artifacts under a distinct
+=native-vX.Y.Z= tag on the exact build commit. Pin the uploaded binary
+digests and that version in =zemp-native-manager.el= before shipping the
+Lisp update. Never replace assets under an existing native tag.
 
 Linux needs a working audio backend such as PulseAudio or ALSA.
 In WSL use a Linux module with WSLg audio. Windows uses a DLL.
@@ -119,11 +150,11 @@ second. The mode line only reads cached state.
 
 * Regression tests
 #+begin_src sh
-emacs -Q --batch -L . -l test/zemp-tests.el -f ert-run-tests-batch-and-exit
+emacs -Q --batch -L . -l test/zemp-tests.el -l test/zemp-manager-tests.el -f ert-run-tests-batch-and-exit
 #+end_src
 
 With a native module and working audio output, run the muted device test:
 
 #+begin_src sh
-emacs -Q --batch --module-assertions -L . -l test/zemp-native-tests.el -l test/zemp-tests.el -f ert-run-tests-batch-and-exit
+emacs -Q --batch --module-assertions -L . -l test/zemp-native-tests.el -l test/zemp-tests.el -l test/zemp-manager-tests.el -f ert-run-tests-batch-and-exit
 #+end_src
