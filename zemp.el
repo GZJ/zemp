@@ -57,6 +57,7 @@
   (interactive)
   (let ((proc zemp-player-process))
     (setq zemp-player-process nil zemp-player-paused nil)
+    (force-mode-line-update t)
     (when (processp proc)
       (set-process-sentinel proc #'ignore)
       (when (process-live-p proc) (delete-process proc))
@@ -243,25 +244,25 @@
 (defun zemp-playlist-next () (interactive) (zemp--step 1))
 
 ;;;;; modeline
+(defvar zemp-modeline-play-map)
+(defvar zemp-modeline-playmode-map)
+
+(defun zemp--modeline-status ()
+  "Show playback only in the playlist owning the running player."
+  (if (and (eq (current-buffer) zemp-active-buffer)
+           (processp zemp-player-process)
+           (process-live-p zemp-player-process))
+      (list (propertize "play" 'mouse-face 'mode-line-highlight
+                        'keymap zemp-modeline-play-map)
+            " | ♬ " 'zemp-current-track-name)
+    '("%b")))
+
 (defun zemp-modeline ()
-  (setq mode-line-format
-	'(
-	  (:eval
-           (propertize  (concat "mode:" (symbol-name zemp-play-mode))
-			'mouse-face 'mode-line-highlight
-			'keymap zemp-modeline-playmode-map))
-	  " | "
-	  (:eval
-           (propertize "play"
-		       'mouse-face 'mode-line-highlight
-		       'keymap zemp-modeline-play-map))
-	  " | "
-	  "♬"
-	  " "
-	  zemp-current-track-name
-	  )
-	)
-  )
+  (setq-local mode-line-format
+              '((:eval (propertize (concat "mode:" (symbol-name zemp-play-mode))
+                                   'mouse-face 'mode-line-highlight
+                                   'keymap zemp-modeline-playmode-map))
+                " | " (:eval (zemp--modeline-status)))))
 
 (defvar zemp-modeline-play-map
   (let ((map (make-sparse-keymap)))

@@ -71,3 +71,29 @@
               (should (equal played "song.mp3"))
               (should (= (point) (point-max))))))
       (kill-buffer playlist))))
+
+(ert-deftest zemp-modeline-follows-playing-buffer ()
+  (let* ((a (generate-new-buffer "zemp-test-a"))
+         (b (generate-new-buffer "zemp-test-b"))
+         (zemp-active-buffer a)
+         (zemp-player-paused nil)
+         (zemp-current-track-name "demo")
+         (zemp-player-process (make-pipe-process :name "zemp-test" :noquery t)))
+    (unwind-protect
+        (progn
+          (dolist (buf (list a b))
+            (with-current-buffer buf (zemp-mode) (zemp-modeline)))
+          (cl-labels ((playing (buf)
+                        (with-current-buffer buf
+                          (memq 'zemp-current-track-name
+                                (zemp--modeline-status)))))
+            (should (playing a))
+            (should-not (playing b))
+            (setq zemp-active-buffer b)
+            (should-not (playing a))
+            (should (playing b))
+            (zemp-stop)
+            (should-not (playing b))))
+      (zemp-stop)
+      (kill-buffer a)
+      (kill-buffer b))))
