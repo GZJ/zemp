@@ -24,79 +24,52 @@
 
 ;;; Code:
 
-(setq zemp-player "mplayer")
-(setq zemp-player-buffer "zemp-mplayer")
-(setq zemp-player-process '(start-process zemp-player zemp-player-buffer zemp-player))
-(setq zemp-player-process-args '("-slave" "-quiet" "-really-quiet"))
+(declare-function zemp--send "zemp" (command))
+(defvar zemp-player-process)
+(defvar zemp-player-paused)
 
-(defvar zemp-player-paused nil
-  "A variable to track the player's pause state.")
+(defun zemp-player-start (track)
+  (make-process :name "zemp-mplayer" :connection-type 'pipe
+                :command (list "mplayer" "-slave" "-quiet" "-really-quiet" track)))
 
-(defun zemp-play(track)
-  (interactive)
-  (if (get-buffer "zemp-mplayer")
-      (zemp-stop)
-    )
-  (message track)
-  (eval (append zemp-player-process zemp-player-process-args (list track)))
-  )
-
-(defun zemp-toggle ()
-  "Toggle the player pause state."
-  (interactive)
-  (if zemp-player-paused
-      (zemp-resume)
-    (zemp-pause)
-    )
-  )
+(defun zemp-player-send-cmd (cmd)
+  (process-send-string zemp-player-process cmd))
 
 (defun zemp-resume()
   (interactive)
-  (zemp-player-send-cmd "pause\n")
+  (zemp--send "pause\n")
   (setq zemp-player-paused nil)
   )
 
 (defun zemp-pause()
   (interactive)
-  (zemp-player-send-cmd "pause\n")
+  (zemp--send "pause\n")
   (setq zemp-player-paused t)
-  )
-
-(defun zemp-stop()
-  (interactive)
-  (let ((kill-buffer-query-functions nil))
-    (kill-buffer "zemp-mplayer")
-    )
-  (message "zemp stop")
   )
 
 (defun zemp-seek-forward()
   (interactive)
-  (zemp-player-send-cmd "seek 10\n")
+  (zemp--send "seek 10\n")
   )
 
 (defun zemp-seek-back()
   (interactive)
-  (zemp-player-send-cmd "seek -10\n")
+  (zemp--send "seek -10\n")
   )
 
 (defun zemp-volumn (num)
-  (interactive)
-  (zemp-player-send-cmd (format "volume %d 1\n" num))
+  (interactive "nVolume: ")
+  (zemp--send (format "volume %d 1\n" num))
   )
 
 (defun zemp-volumn-decrease ()
   (interactive)
-  (zemp-player-send-cmd "volume -10\n")
+  (zemp--send "volume -10\n")
   )
 
 (defun zemp-volumn-increase ()
   (interactive)
-  (zemp-player-send-cmd "volume +10\n")
-  )
-
-(defun zemp-player-send-cmd(cmd)
-  (process-send-string (get-buffer-process zemp-player-buffer) cmd)
+  (zemp--send "volume +10\n")
   )
 
 (provide 'zemp-player-mplayer)

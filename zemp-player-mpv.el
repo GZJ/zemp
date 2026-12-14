@@ -24,88 +24,80 @@
 
 ;;; Code:
 
-(setq zemp-player "mpv")
-(setq zemp-player-buffer "zemp-mpv")
-(setq zemp-player-mpvsocket "\\\\.\\pipe\\mpvsocket")
-(setq zemp-player-process '(start-process zemp-player zemp-player-buffer zemp-player))
-(setq zemp-player-process-args '("--no-config" "--no-loop-file"  "--no-video"  "--no-audio-display" "--force-window=no"))
+(declare-function zemp--send "zemp" (command))
+(defvar zemp-player-process)
+(defvar zemp-player-paused)
 
-(defvar zemp-player-paused nil
-  "A variable to track the player's pause state.")
+(defun zemp-player-start (track)
+  (let* ((win (eq system-type 'windows-nt))
+         (id (format "zemp-%s-%x" (emacs-pid) (random most-positive-fixnum)))
+         (socket (if win (concat "\\\\.\\pipe\\" id)
+                   (expand-file-name id temporary-file-directory)))
+         (proc (make-process :name "zemp-mpv" :connection-type 'pipe
+                             :command (list "mpv" "--no-config" "--no-loop-file"
+                                            "--no-video" "--force-window=no"
+                                            (concat "--input-ipc-server=" socket) "--" track))))
+    (process-put proc 'endpoint socket)
+    (unless win (process-put proc 'socket socket))
+    proc))
 
-(defun zemp-player-mpv-write-to-mpvsocket (data)
-  (let* ((pipe-name zemp-player-mpvsocket)
-         (command (format "echo %s > %s" data pipe-name))
-         (proc (start-process-shell-command "zemp-player-mpv-pipe" nil command)))
-    (set-process-sentinel proc (lambda (process event)
-                                 (when (string= event "finished\n")
-                                   (message "Data sent to mpv."))))))
-
-(defun zemp-play(track)
-  (interactive)
-  (if (get-buffer zemp-player-buffer)
-      (zemp-stop)
-    )
-  (message track)
-  (eval (append zemp-player-process zemp-player-process-args (list (format "--input-ipc-server=%s" zemp-player-mpvsocket) track)))
-  )
-
-(defun zemp-toggle ()
-  "Toggle the player pause state."
-  (interactive)
-  (if zemp-player-paused
-      (zemp-resume)
-    (zemp-pause)
-    )
-  )
+(defun zemp-player-send-cmd (cmd)
+  (let ((endpoint (process-get zemp-player-process 'endpoint)))
+    (if (eq system-type 'windows-nt)
+        (with-temp-buffer
+          (insert cmd "\n")
+          (let ((coding-system-for-write 'utf-8-unix)
+                (process-environment (copy-sequence process-environment)))
+            (setenv "ZEMP_PIPE" (substring endpoint (length "\\\\.\\pipe\\")))
+            (unless (zerop (call-process-region
+                            (point-min) (point-max) "powershell.exe" nil nil nil
+                            "-NoProfile" "-NonInteractive" "-Command"
+                            (concat "$ErrorActionPreference='Stop';"
+                                    "$p=[IO.Pipes.NamedPipeClientStream]::new('.',"
+                                    "$env:ZEMP_PIPE,[IO.Pipes.PipeDirection]::Out);"
+                                    "try{$p.Connect(800);[Console]::OpenStandardInput().CopyTo($p)}"
+                                    "finally{$p.Dispose()}")))
+              (user-error "mpv IPC unavailable"))))
+      (let ((conn (make-network-process :name "zemp-ipc" :family 'local
+                                        :service endpoint :coding 'utf-8-unix)))
+        (unwind-protect (process-send-string conn (concat cmd "\n"))
+          (delete-process conn))))))
 
 (defun zemp-resume()
   (interactive)
-  (zemp-player-send-cmd "{\"command\": [\"set_property\", \"pause\", false]}")
+  (zemp--send "{\"command\": [\"set_property\", \"pause\", false]}")
   (setq zemp-player-paused nil)
   )
 
 (defun zemp-pause()
   (interactive)
-  (zemp-player-send-cmd "{\"command\": [\"set_property\", \"pause\", true]}")
+  (zemp--send "{\"command\": [\"set_property\", \"pause\", true]}")
   (setq zemp-player-paused t)
-  )
-
-(defun zemp-stop()
-  (interactive)
-  (let ((kill-buffer-query-functions nil))
-    (kill-buffer zemp-player-buffer)
-    )
-  (message "zemp stop")
   )
 
 (defun zemp-seek-forward()
   (interactive)
-  (zemp-player-send-cmd "{\"command\": [\"seek\", 10, \"relative\"]}")
+  (zemp--send "{\"command\": [\"seek\", 10, \"relative\"]}")
   )
 
 (defun zemp-seek-back()
   (interactive)
-  (zemp-player-send-cmd "{\"command\": [\"seek\", -10, \"relative\"]}")
+  (zemp--send "{\"command\": [\"seek\", -10, \"relative\"]}")
   )
 
 (defun zemp-volumn (num)
-  (interactive)
-  (zemp-player-send-cmd (format "{\"command\": [\"set_property\", \"volume\", %s]}" num))  
+  (interactive "nVolume: ")
+  (zemp--send (format "{\"command\": [\"set_property\", \"volume\", %s]}" num))
   )
 
 (defun zemp-volumn-decrease ()
   (interactive)
-  (zemp-player-send-cmd "{\"command\": [\"add\", \"volume\", -10]}") 
+  (zemp--send "{\"command\": [\"add\", \"volume\", -10]}")
   )
 
 (defun zemp-volumn-increase ()
   (interactive)
-  (zemp-player-send-cmd "{\"command\": [\"add\", \"volume\", 10]}")
-  )
-
-(defun zemp-player-send-cmd(cmd)
-  (zemp-player-mpv-write-to-mpvsocket cmd)
+  (zemp--send "{\"command\": [\"add\", \"volume\", 10]}")
   )
 
 (provide 'zemp-player-mpv)

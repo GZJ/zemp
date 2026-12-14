@@ -1,0 +1,73 @@
+;;; zemp-tests.el --- Isolated regression tests -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'cl-lib)
+(require 'zemp)
+
+(ert-deftest zemp-owned-playlist ()
+  (save-window-excursion
+    (let* ((dir (make-temp-file "music" t))
+           (other (generate-new-buffer (concat "zemp-" (file-name-nondirectory dir))))
+           (zemp-active-buffer nil) (zemp-current-track nil)
+           (zemp-player-process nil) (zemp-current-track-name "")
+           (zemp-current-track-path "") played)
+      (with-current-buffer other (insert "keep"))
+      (dolist (name '("a%s.mp3" "b.mp3")) (write-region "" nil (expand-file-name name dir)))
+      (cl-letf (((symbol-function 'zemp-play) (lambda (f) (setq played f))))
+        (let ((playlist (zemp-open-dir (file-name-as-directory dir))))
+          (should-not (eq other playlist))
+          (zemp-playlist-next)
+          (should (equal played (expand-file-name "a%s.mp3" dir)))
+          (zemp-playlist-update)
+          (should (eq (overlay-buffer zemp-current-track) playlist))
+          (zemp-playlist-next)
+          (should (equal played (expand-file-name "b.mp3" dir)))
+          (with-current-buffer other
+            (cl-letf (((symbol-function 'zemp-process-run)
+                       (lambda (_ action) (with-current-buffer playlist (funcall action)))))
+              (zemp-play-shuffle nil "finished\n"))
+            (should (equal (buffer-string) "keep")))
+          (kill-buffer playlist)))
+      (should-not zemp-active-buffer)
+      (should (buffer-live-p other))
+      (kill-buffer other)
+      (delete-directory dir t))))
+
+(ert-deftest zemp-backend-switch ()
+  (unwind-protect
+      (dolist (backend '("mpv" "mplayer"))
+        (setq zemp-player-paused t)
+        (customize-set-variable 'zemp-player-package backend)
+        (should-not zemp-player-paused)
+        (should (string-match-p backend (symbol-file 'zemp-player-start)))
+        (should-error (zemp-toggle) :type 'user-error))
+    (customize-set-variable 'zemp-player-package "mplayer")))
+
+(ert-deftest zemp-obsolete-sentinel ()
+  (let ((zemp-player-process 'active))
+    (zemp-process-run 'old (lambda () (ert-fail "stale process advanced")))
+    (should (eq zemp-player-process 'active))))
+
+(ert-deftest zemp-finish-in-other-buffer ()
+  (let ((playlist (generate-new-buffer "playlist-test"))
+        (zemp-player-process nil) (zemp-current-track nil) (zemp-active-buffer nil)
+        (zemp-current-track-name "") (zemp-current-track-path "") played)
+    (unwind-protect
+        (progn
+          (with-current-buffer playlist
+            (zemp-mode)
+            (setq zemp-active-buffer playlist)
+            (insert-button "track" 'action #'zemp--activate 'url "song.mp3"))
+          (with-temp-buffer
+            (insert "keep point")
+            (let ((proc (make-process :name "zemp-test"
+                                       :command (if (eq system-type 'windows-nt)
+                                                    '("cmd.exe" "/d" "/c" "exit" "0")
+                                                  '("/bin/true"))
+                                       :sentinel #'ignore)))
+              (setq zemp-player-process proc)
+              (while (process-live-p proc) (accept-process-output proc 0.1))
+              (cl-letf (((symbol-function 'zemp-play) (lambda (track) (setq played track))))
+                (zemp-play-shuffle proc "finished\n"))
+              (should (equal played "song.mp3"))
+              (should (= (point) (point-max))))))
+      (kill-buffer playlist))))

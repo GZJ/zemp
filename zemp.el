@@ -29,6 +29,7 @@
 ;;; Code:
 ;;;; --------------------- require -------------------
 (require 'button)
+(require 'cl-lib)
 
 ;;customize
 (defgroup zemp nil
@@ -38,33 +39,58 @@
   :group 'applications
   )
 
+(declare-function zemp-pause "zemp-player-mplayer" ())
+(declare-function zemp-resume "zemp-player-mplayer" ())
+(declare-function zemp-player-start "zemp-player-mplayer" (track))
+(declare-function zemp-player-send-cmd "zemp-player-mplayer" (cmd))
+(defvar-local zemp-path nil)
+(defvar zemp-active-buffer nil)
+(defvar zemp-current-track nil)
+(defvar zemp-current-track-name "")
+(defvar zemp-current-track-path "")
+(defvar zemp-player-process nil)
+(defvar zemp-player-paused nil)
+(defvar zemp-play-mode 'Seq)
+(defconst zemp-play-mode-table '((Seq . zemp-play-seq) (Shuffle . zemp-play-shuffle)
+                                (Loop . zemp-play-loop) (Repeat . zemp-play-repeat)))
+(defun zemp-stop ()
+  (interactive)
+  (let ((proc zemp-player-process))
+    (setq zemp-player-process nil zemp-player-paused nil)
+    (when (processp proc)
+      (set-process-sentinel proc #'ignore)
+      (when (process-live-p proc) (delete-process proc))
+      (when-let ((socket (process-get proc 'socket)))
+        (when (file-exists-p socket) (delete-file socket))))))
+
 (defcustom zemp-player-package "mplayer"
-  "zemp player"
-  :type 'string
+  "Playback backend."
+  :type '(choice (const "mplayer") (const "mpv") string)
   :set (lambda (symbol value)
-	 (let ((p (intern (concat "zemp-player-" value))))
-	   (if (featurep p)
-	       (progn (unload-feature p 'force)
-		      (require p))
-	     (require p)
-	     )
-	   )
-	 (setq zemp-player-package value)
-	 )
+         (unless (string-match-p "\\`[[:alnum:]_-]+\\'" value) (user-error "Invalid player"))
+         (let ((feature (intern (concat "zemp-player-" value))))
+           (unless (locate-library (symbol-name feature)) (user-error "Unknown backend"))
+           (zemp-stop)
+           (load (symbol-name feature) nil t)
+           (set-default symbol value)))
   :group 'zemp)
 
-;;;; --------------------- var -------------------
-;; var buffer-local
-(setq zemp-path "")
+(defun zemp--send (command)
+  (unless (and zemp-player-process (process-live-p zemp-player-process))
+    (user-error "No playing track"))
+  (zemp-player-send-cmd command))
 
-;; var global
-(setq zemp-active-buffer nil)
-(setq zemp-current-track nil)
-(setq zemp-current-track-name "")
-(setq zemp-current-track-path "")
+(defun zemp-play (track)
+  (interactive "fTrack: ")
+  (zemp-stop)
+  (unless (derived-mode-p 'zemp-mode)
+    (setq zemp-active-buffer nil zemp-current-track nil))
+  (setq zemp-player-process (zemp-player-start (expand-file-name track)))
+  (set-process-query-on-exit-flag zemp-player-process nil)
+  (zemp-play-mode-set zemp-play-mode)
+  (message "%s" track))
 
-(setq zemp-play-mode 'Seq) ;;Seq Shuffle Loop Repeat
-(setq zemp-play-mode-table '((Seq . zemp-play-seq) (Shuffle . zemp-play-shuffle) (Loop . zemp-play-loop) (Repeat . zemp-play-repeat)))
+(defun zemp-toggle () (interactive) (if zemp-player-paused (zemp-resume) (zemp-pause)))
 
 (defconst zemp-version "1.1.0"
   "Version number of zemp.")
@@ -108,12 +134,12 @@
   (let ((package-prefix "zemp-player-")
         (found-packages '()))
     (dolist (dir load-path)
-      (when (file-directory-p dir)
+      (when (and dir (file-directory-p dir))
         (dolist (file (directory-files dir nil "^[^.]"))
           (when (and (string-prefix-p package-prefix file)
                      (string-suffix-p ".el" file))
             (let ((package-name (substring file (length package-prefix) -3)))
-              (add-to-list 'found-packages package-name t))))))
+              (cl-pushnew package-name found-packages :test #'equal))))))
     found-packages))
 
 (defun zemp-player-package-select ()
@@ -127,111 +153,94 @@
   (interactive)
   (let ((pkg (zemp-player-package-select)))
     (customize-set-variable 'zemp-player-package pkg)
-    (message pkg)
+    (message "%s" pkg)
     )
   )
+
+(defun zemp--release ()
+  (when (eq zemp-active-buffer (current-buffer))
+    (zemp-stop)
+    (setq zemp-active-buffer nil zemp-current-track nil
+          zemp-current-track-name "" zemp-current-track-path "")))
 
 (defun zemp-kill ()
-  "Delete all buffers starting with \"zemp-\"."
   (interactive)
-  (dolist (buffer (buffer-list))
-    (when (string-prefix-p "zemp-" (buffer-name buffer))
-      (kill-buffer buffer))))
-;;;;; playlist buffer
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (when (and (derived-mode-p 'zemp-mode) zemp-path) (kill-buffer buf)))))
+
 ;;;###autoload
-(defun zemp-open-dir(path)
-  (interactive "strack path:")
-  (setq b  (switch-to-buffer (format "%s-%s" "zemp" (file-name-nondirectory path))))
-  (with-current-buffer b
-    (progn
-      (print (buffer-name (current-buffer)))
-      )
-    (zemp-playlist-init (expand-file-name path))
-    )
-  b
-  )
+(defun zemp-open-dir (path)
+  (interactive "DTrack directory: ")
+  (let* ((root (file-name-as-directory (file-truename (expand-file-name path))))
+         (existing (cl-find-if (lambda (buf)
+                                 (with-current-buffer buf
+                                   (and (derived-mode-p 'zemp-mode)
+                                        (equal zemp-path root))))
+                               (buffer-list))))
+    (unless (file-directory-p root) (user-error "Invalid directory"))
+    (switch-to-buffer
+     (or existing (generate-new-buffer
+                   (concat "zemp-" (file-name-nondirectory (directory-file-name root))))))
+    (unless existing (zemp-mode))
+    (zemp-playlist-init root)
+    (current-buffer)))
 
 (defun zemp-playlist-init (path)
-  (zemp-mode)
-  (setq zemp-path path)
-  (make-local-variable 'zemp-path)
-  (set-face-underline 'button nil)
-
-  (let ((inhibit-read-only t))
+  (unless (derived-mode-p 'zemp-mode) (user-error "Not a playlist"))
+  (let ((tracks (zemp-get-mp3 path))
+        (old (and (eq zemp-active-buffer (current-buffer)) zemp-current-track
+                  (button-get zemp-current-track 'url)))
+        (inhibit-read-only t))
+    (setq-local zemp-path path)
+    (add-hook 'kill-buffer-hook #'zemp--release nil t)
+    (add-hook 'change-major-mode-hook #'zemp--release nil t)
+    (remove-overlays)
     (erase-buffer)
-    (zemp-insert-track (zemp-get-mp3 path))
-    )
-  (read-only-mode 1)
-  (zemp-modeline)
-  )
+    (dolist (track tracks)
+      (let ((button (insert-button (file-name-base track)
+                                   'action #'zemp--activate 'url track)))
+        (when (equal old track)
+          (setq zemp-current-track button)
+          (overlay-put button 'face 'highlight)))
+      (insert "\n"))
+    (when (and old (not (member old tracks))) (zemp--release))
+    (goto-char (point-min))
+    (set-buffer-modified-p nil)
+    (read-only-mode 1)
+    (zemp-modeline)))
 
-(defun zemp-get-mp3(path)
-  (let ((files  (directory-files path 'full))
-	(notes ()))
-    (mapcar (lambda (file)
-	      (if (string-match-p "\\.mp3$" file)
-		  (add-to-list 'notes file t)
-		)
-	      )
-	    files
-	    )
-    notes
-    ))
+(defun zemp-get-mp3 (path)
+  (cl-remove-if-not #'file-regular-p (directory-files path t "\\.[mM][pP]3\\'")))
 
-(defun zemp-insert-track(playlist)
-  (mapcar (lambda (f)
-	    (insert-button  (format "%s\n" (file-name-base f))
-			    'action (lambda (x)
-				      (zemp-play (button-get x 'url))
-				      (if zemp-current-track
-					  (overlay-put zemp-current-track 'face 'button)
-					)
-				      (setq zemp-active-buffer (current-buffer))
-				      (setq zemp-current-track x)
-				      (setq zemp-current-track-name (file-name-base (button-get x' url)))
-				      (setq zemp-current-track-path (file-name-directory (button-get x' url)))
+(defun zemp--activate (button)
+  (let ((file (button-get button 'url)))
+    (zemp-play file)
+    (when zemp-current-track (overlay-put zemp-current-track 'face 'button))
+    (setq zemp-active-buffer (current-buffer) zemp-current-track button
+          zemp-current-track-name (file-name-base file)
+          zemp-current-track-path (file-name-directory file))
+    (overlay-put button 'face 'highlight)
+    (goto-char (button-start button))
+    (force-mode-line-update t)))
 
-				      (overlay-put zemp-current-track 'face 'highlight )
-				      (force-mode-line-update)
-				      (zemp-play-mode-set zemp-play-mode)
-				      )
-			    'url f)
-	    )
-	  playlist
-	  )
-  )
+(defun zemp-playlist-update () (interactive) (zemp-playlist-init zemp-path))
 
-(defun zemp-playlist-update()
-  (interactive)
-  (with-current-buffer (current-buffer)
-    (print zemp-path)
-    (zemp-playlist-init zemp-path)
-    )
-  )
+(defun zemp--buttons ()
+  (cl-remove-if-not (lambda (o) (overlay-get o 'url))
+                    (sort (overlays-in (point-min) (point-max))
+                          (lambda (a b) (< (overlay-start a) (overlay-start b))))))
 
-(defun zemp-playlist-prev (&optional f)
-  (interactive)
-  (with-current-buffer zemp-active-buffer
-    (let ((pb (previous-button (button-start zemp-current-track))))
-      (if pb
-	  (button-activate pb)
-	(eval f)
-	)
-      )
-    )
-  )
+(defun zemp--step (delta &optional wrap)
+  (unless (derived-mode-p 'zemp-mode) (user-error "Not a playlist"))
+  (let* ((buttons (zemp--buttons))
+         (pos (cl-position zemp-current-track buttons))
+         (next (if pos (+ pos delta) (if (> delta 0) 0 (1- (length buttons))))))
+    (when (and buttons (or wrap (<= 0 next (1- (length buttons)))))
+      (button-activate (nth (mod next (length buttons)) buttons)))))
 
-(defun zemp-playlist-next (&optional n)
-  (interactive)
-  (with-current-buffer zemp-active-buffer
-    (let ((nb (next-button (button-start zemp-current-track))))
-      (if nb
-	  (button-activate nb)
-	(eval n)
-	)
-      )
-    )
-  )
+(defun zemp-playlist-prev () (interactive) (zemp--step -1))
+(defun zemp-playlist-next () (interactive) (zemp--step 1))
 
 ;;;;; modeline
 (defun zemp-modeline ()
@@ -256,7 +265,7 @@
 
 (defvar zemp-modeline-play-map
   (let ((map (make-sparse-keymap)))
-    (define-key map [mode-line down-mouse-1] 'zemp-resume)
+    (define-key map [mode-line down-mouse-1] 'zemp-toggle)
     map))
 
 (defvar zemp-modeline-playmode-map
@@ -298,54 +307,34 @@
   (zemp-play-mode-set 'Repeat)
   )
 
-(defun zemp-play-mode-set(mode)
+(defun zemp-play-mode-set (mode)
   (setq zemp-play-mode mode)
-  (unless (eq nil (get-buffer-process zemp-player-buffer))
-    (set-process-sentinel (get-buffer-process zemp-player-buffer) (cdr (assoc mode zemp-play-mode-table)))
-    )
-  )
+  (when (and zemp-player-process (process-live-p zemp-player-process))
+    (set-process-sentinel zemp-player-process (cdr (assq mode zemp-play-mode-table))))
+  (force-mode-line-update t))
 
-;;;;; sequential playlist
-(defun zemp-play-seq (process event)
-  (zemp-process-run process event '(zemp-playlist-next))
-  )
+(defun zemp-process-run (process action)
+  (when (and (eq process zemp-player-process)
+             (memq (process-status process) '(exit signal)))
+    (let ((success (and (eq (process-status process) 'exit)
+                        (zerop (process-exit-status process)))))
+      (zemp-stop)
+      (when (and success (buffer-live-p zemp-active-buffer))
+        (with-current-buffer zemp-active-buffer
+          (when (derived-mode-p 'zemp-mode) (funcall action)))))))
 
-;;;;; loop playlist
-(defun zemp-play-loop (process event)
-  (zemp-process-run process event '(zemp-playlist-next '(button-activate (button-at (point-min)))))
-  )
-
-;;;;; random playlist
-(defun zemp-play-shuffle(process event)
-  (zemp-process-run process event
-		    '(progn
-		       (goto-line (random (count-lines (point-min) (point-max))))
-		       (if (button-at (point))
-			   (button-activate (button-at (point)))
-			 (if (next-button (point))
-			     (button-activate (nex-button (point)))
-			   (button-activate (button-at (point-min)))
-			   )
-			 )
-		       )
-		    )
-  )
-
-;;;;; repeat a song
-(defun zemp-play-repeat (process event)
-  (zemp-process-run process event
-		    '(with-current-buffer zemp-active-buffer
-		       (button-activate  zemp-current-track))
-		    )
-  )
-
-(defun zemp-process-run(process event c)
-  (cond ((string= event "finished\n")
-	 (eval c)
-	 )
-	((string= event "killed\n"))
-	)
-  )
+(defun zemp-play-seq (proc _event)
+  (zemp-process-run proc #'zemp-playlist-next))
+(defun zemp-play-loop (proc _event)
+  (zemp-process-run proc (lambda () (zemp--step 1 t))))
+(defun zemp-play-shuffle (proc _event)
+  (zemp-process-run proc (lambda ()
+                          (let ((buttons (zemp--buttons)))
+                            (when buttons
+                              (button-activate (nth (random (length buttons)) buttons)))))))
+(defun zemp-play-repeat (proc _event)
+  (zemp-process-run proc (lambda ()
+                          (when zemp-current-track (button-activate zemp-current-track)))))
 
 (provide 'zemp)
 ;;; zemp.el ends here

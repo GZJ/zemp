@@ -57,3 +57,17 @@ The repository includes a =test/= directory with demo audio files. Try without a
 #+begin_src sh
 emacs -q --eval '(progn (add-to-list (quote load-path) default-directory) (require (quote zemp)) (zemp-open-dir "./test"))'
 #+end_src
+
+* Playback
+Playlists are isolated by directory. Use =n= or =p= to start from the
+first or last track. Refresh keeps the current track if present.
+Switching backend stops the current player. mpv uses a per-process Unix
+socket on Linux and a named pipe via Windows PowerShell on Windows.
+Third-party backends must define =zemp-player-start= returning a process,
+=zemp-player-send-cmd= and the playback controls. Zemp owns the process
+and handles its termination.
+
+* Regression tests
+#+begin_src sh
+emacs -Q --batch -L . -l test/zemp-tests.el -f ert-run-tests-batch-and-exit
+#+end_src
