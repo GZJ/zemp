@@ -29,6 +29,9 @@
 ;;; Code:
 ;;;; --------------------- require -------------------
 (require 'button)
+(require 'face-remap)
+(require 'filenotify)
+(require 'hl-line)
 (require 'cl-lib)
 
 ;;customize
@@ -57,11 +60,172 @@
   "Latest :position and :duration in seconds, and :volume in percent.")
 (defvar-local zemp--track-count 0)
 
+(defface zemp-playing
+  '((t (:background "#d3f4d8" :extend t)))
+  "Background of the playing track." :group 'zemp)
+(defface zemp-paused
+  '((t (:background "#fff1bd" :extend t)))
+  "Background of the paused track." :group 'zemp)
+(defface zemp-cursor
+  '((t (:background "#e6e8eb" :extend t)))
+  "Background of the cursor line." :group 'zemp)
+(defface zemp-favorite
+  '((t (:foreground "#ce9200" :weight bold)))
+  "Favorite star." :group 'zemp)
+(defface zemp-missing
+  '((t (:foreground "#888888" :strike-through t)))
+  "Track missing from disk." :group 'zemp)
+(defface zemp-match
+  '((t (:background "#ffe357" :foreground "#222222")))
+  "Incremental search match in a playlist." :group 'zemp)
+
+(defvar-local zemp--playing-row nil)
+(defvar-local zemp--watch nil)
+(defvar-local zemp--header-text "")
+(put 'zemp--header-text 'risky-local-variable t)
+
+(defun zemp--header ()
+  (let* ((dir (file-name-nondirectory (directory-file-name zemp-path)))
+         (count (format "%d %s " zemp--track-count
+                        (if (= zemp--track-count 1) "track" "tracks")))
+         (room (- (window-body-width) (string-width count) 4)))
+    (if (< room 2)
+        (concat " " dir)
+      (concat " " (propertize (truncate-string-to-width dir room nil nil "…")
+                              'face 'bold 'help-echo zemp-path)
+              (propertize " " 'display
+                          (list 'space :align-to (list '- 'right (string-width count))))
+              count))))
+
+(defun zemp--set-header (enabled)
+  (setq-local header-line-format
+              (when enabled
+                '((:eval (progn (setq zemp--header-text (zemp--header))
+                                'zemp--header-text)))))
+  (force-mode-line-update))
+
+(defcustom zemp-show-header-line t
+  "Display directory and track count at the top of each playlist."
+  :type 'boolean :group 'zemp
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (dolist (buf (buffer-list))
+           (with-current-buffer buf
+             (when (and (eq major-mode 'zemp-mode) zemp-path)
+               (zemp--set-header value))))))
+
+(defvar zemp-favorites nil
+  "Absolute paths marked as favorites in this Emacs session.")
+
+(defun zemp--decorate (button &optional state)
+  "Keep all markers out of the filename text and preserve the button face."
+  (let* ((path (button-get button 'url))
+         (star (member path zemp-favorites))
+         (prefix (pcase state
+                   ('zemp-playing "▶")
+                   ('zemp-paused "Ⅱ")
+                   (_ " "))))
+    (overlay-put button 'before-string
+                 (concat (if state (propertize prefix 'face state) prefix)
+                         (if star (propertize "★" 'face 'zemp-favorite) " ")))
+    (overlay-put button 'help-echo path)))
+
+(defun zemp--sync-playing ()
+  "Update only the old and new playing rows, independently of point."
+  (when (buffer-live-p zemp-active-buffer)
+    (with-current-buffer zemp-active-buffer
+      (let* ((button zemp-current-track)
+             (active (and (overlayp button) (eq (overlay-buffer button) (current-buffer))
+                          (processp zemp-player-process) (process-live-p zemp-player-process)))
+             (state (and active (if zemp-player-paused 'zemp-paused 'zemp-playing))))
+        (when zemp--playing-row
+          (when-let ((old (overlay-get zemp--playing-row 'track)))
+            (when (overlay-buffer old) (zemp--decorate old)))
+          (delete-overlay zemp--playing-row)
+          (setq zemp--playing-row nil))
+        (when active
+          (zemp--decorate button state)
+          (setq zemp--playing-row
+                (make-overlay (button-start button) (min (point-max) (1+ (button-end button)))))
+          (overlay-put zemp--playing-row 'track button)
+          (overlay-put zemp--playing-row 'priority -1)
+          (overlay-put zemp--playing-row 'face state))))))
+
+(defun zemp-toggle-favorite ()
+  "Toggle the star on the current track for this session."
+  (interactive)
+  (let* ((button (button-at (line-beginning-position)))
+         (file (and button (button-get button 'url))))
+    (unless (and (derived-mode-p 'zemp-mode) file) (user-error "Select a track"))
+    (if (member file zemp-favorites)
+        (setq zemp-favorites (delete file zemp-favorites))
+      (push file zemp-favorites))
+    (zemp--decorate button (and (eq button zemp-current-track) zemp--playing-row
+                                (overlay-get zemp--playing-row 'face)))))
+
+(defun zemp--check-file (button)
+  (when-let ((file (and button (button-get button 'url))))
+    (let ((missing (overlay-get button 'missing)))
+      (cond ((file-regular-p file)
+             (when missing
+               (delete-overlay missing)
+               (overlay-put button 'missing nil)))
+            ((not missing)
+             (setq missing (make-overlay (button-start button) (button-end button)))
+             (overlay-put missing 'priority 2)
+             (overlay-put missing 'face 'zemp-missing)
+             (overlay-put button 'missing missing))))))
+
+(defun zemp--unwatch ()
+  (when zemp--watch
+    (ignore-errors (file-notify-rm-watch zemp--watch))
+    (setq zemp--watch nil)))
+
+(defun zemp--watch-directory ()
+  (zemp--unwatch)
+  (unless (file-remote-p zemp-path)
+    (let ((buf (current-buffer)))
+      (setq zemp--watch
+            (ignore-errors
+              (file-notify-add-watch
+               zemp-path '(change)
+               (lambda (event)
+                 (when (and (buffer-live-p buf)
+                            (memq (cadr event) '(deleted created renamed)))
+                   (with-current-buffer buf
+                     (when (equal (car event) zemp--watch)
+                       (dolist (button (zemp--buttons))
+                         (when (member (button-get button 'url) (cddr event))
+                           (zemp--check-file button)))))))))))))
+
+(defun zemp--cursor-update ()
+  (when (and zemp-path (not zemp--watch) (not (file-remote-p zemp-path)))
+    (zemp--check-file (button-at (line-beginning-position)))))
+
+(defun zemp--install-view ()
+  (setq-local truncate-lines t hl-line-face 'zemp-cursor hl-line-sticky-flag nil)
+  (unless (local-variable-p 'zemp--search-faces)
+    (setq-local zemp--search-faces
+                (mapcar (lambda (face) (face-remap-add-relative face 'zemp-match))
+                        '(isearch lazy-highlight
+                          swiper-match-face-1 swiper-match-face-2
+                          swiper-match-face-3 swiper-match-face-4
+                          swiper-background-match-face-1 swiper-background-match-face-2
+                          swiper-background-match-face-3 swiper-background-match-face-4))))
+  (hl-line-mode 1)
+  (zemp--set-header zemp-show-header-line)
+  (add-hook 'post-command-hook #'zemp--cursor-update nil t)
+  (add-hook 'kill-buffer-hook #'zemp--unwatch nil t)
+  (add-hook 'change-major-mode-hook #'zemp--unwatch nil t)
+  (zemp--watch-directory)
+  (when (eq zemp-active-buffer (current-buffer)) (zemp--sync-playing)))
+
 (defun zemp--report (player key value)
   "Ignore delayed replies from previous tracks."
   (when (eq player zemp-player-process)
     (if (eq key :paused)
-        (setq zemp-player-paused value)
+        (progn (setq zemp-player-paused value)
+               (zemp--sync-playing))
       (setq zemp-player-state (plist-put zemp-player-state key value)))
     (when (buffer-live-p zemp-active-buffer)
       (with-current-buffer zemp-active-buffer (force-mode-line-update)))))
@@ -79,6 +243,7 @@
   (interactive)
   (let ((proc zemp-player-process))
     (setq zemp-player-process nil zemp-player-paused nil zemp-player-state nil)
+    (zemp--sync-playing)
     (force-mode-line-update t)
     (when (processp proc)
       (when-let ((timer (process-get proc 'status-timer)))
@@ -117,7 +282,11 @@
   (zemp-play-mode-set zemp-play-mode)
   (message "%s" track))
 
-(defun zemp-toggle () (interactive) (if zemp-player-paused (zemp-resume) (zemp-pause)))
+(defun zemp-toggle ()
+  (interactive)
+  (if zemp-player-paused (zemp-resume) (zemp-pause))
+  (zemp--sync-playing)
+  (force-mode-line-update t))
 
 (defconst zemp-version "1.1.0"
   "Version number of zemp.")
@@ -129,6 +298,7 @@
   (define-key zemp-mode-map (kbd "j") 'next-line)
   (define-key zemp-mode-map (kbd "k") 'previous-line)
 
+  (define-key zemp-mode-map (kbd "r") #'zemp-rename-track)
   (define-key zemp-mode-map (kbd "d d") #'zemp-delete-track)
   (define-key zemp-mode-map (kbd "g") 'zemp-playlist-update)
   (define-key zemp-mode-map (kbd "n") 'zemp-playlist-next)
@@ -219,7 +389,10 @@
   (let ((tracks (zemp-get-mp3 path))
         (old (and (eq zemp-active-buffer (current-buffer)) zemp-current-track
                   (button-get zemp-current-track 'url)))
+        (faces (make-hash-table :test 'equal))
         (inhibit-read-only t))
+    (dolist (button (zemp--buttons))
+      (puthash (button-get button 'url) (overlay-get button 'face) faces))
     (setq-local zemp-path path zemp--track-count (length tracks))
     (add-hook 'kill-buffer-hook #'zemp--release nil t)
     (add-hook 'change-major-mode-hook #'zemp--release nil t)
@@ -228,14 +401,16 @@
     (dolist (track tracks)
       (let ((button (insert-button (file-name-base track)
                                    'action #'zemp--activate 'url track)))
-        (when (equal old track)
-          (setq zemp-current-track button)
-          (overlay-put button 'face 'highlight)))
+        (when-let ((face (gethash track faces)))
+          (overlay-put button 'face face))
+        (zemp--decorate button)
+        (when (equal old track) (setq zemp-current-track button)))
       (insert "\n"))
     (when (and old (not (member old tracks))) (zemp--release))
     (goto-char (point-min))
     (set-buffer-modified-p nil)
     (read-only-mode 1)
+    (zemp--install-view)
     (zemp-modeline)))
 
 (defun zemp-get-mp3 (path)
@@ -243,12 +418,14 @@
 
 (defun zemp--activate (button)
   (let ((file (button-get button 'url)))
+    (unless (file-regular-p file)
+      (zemp--check-file button)
+      (user-error "Missing track: %s" file))
     (zemp-play file)
-    (when zemp-current-track (overlay-put zemp-current-track 'face 'button))
     (setq zemp-active-buffer (current-buffer) zemp-current-track button
           zemp-current-track-name (file-name-base file)
           zemp-current-track-path (file-name-directory file))
-    (overlay-put button 'face 'highlight)
+    (zemp--sync-playing)
     (goto-char (button-start button))
     (force-mode-line-update t)))
 
@@ -264,6 +441,58 @@
        (equal (file-truename file) file)
        (not (file-symlink-p file)) (file-regular-p file)
        (equal (downcase (or (file-name-extension file) "")) "mp3")))
+
+(defun zemp--rename-target (file name)
+  (let* ((ext (file-name-extension file t))
+         (base (if (string-suffix-p ext name t)
+                   (substring name 0 (- (length ext))) name)))
+    (when (or (string-blank-p base) (member base '("." ".."))
+              (not (equal base (string-trim base)))
+              (string-match-p "[[:cntrl:]/\\\\:*?\"<>|]" base)
+              (string-prefix-p "~" base))
+      (user-error "Enter a filename, not a path"))
+    (expand-file-name (concat base ext) (file-name-directory file))))
+
+(defun zemp-rename-track ()
+  "Rename the file on the cursor line, preserving the MP3 extension."
+  (interactive)
+  (let* ((button (button-at (line-beginning-position)))
+         (file (and button (button-get button 'url))))
+    (unless (zemp--deletable-track-p button file)
+      (user-error "Select an existing local MP3 track"))
+    (let* ((id (file-attribute-file-identifier (file-attributes file)))
+           (name (read-string "New track name: " (file-name-base file)))
+           (target (zemp--rename-target file name)))
+      (unless (equal file target)
+        (unless (and (zemp--deletable-track-p button file)
+                     (equal id (file-attribute-file-identifier (file-attributes file))))
+          (user-error "Track changed; refresh with g"))
+        (when (or (file-exists-p target) (file-symlink-p target)
+                  (find-buffer-visiting target))
+          (user-error "Target already exists: %s" target))
+        (when (find-buffer-visiting file)
+          (user-error "Close the buffer visiting this MP3 first"))
+        ;; A player may lock the file on Windows.  Do not stop playback
+        ;; or touch the playlist unless the filesystem accepts the rename.
+        (let ((inhibit-quit t) (inhibit-read-only t)
+              (start (button-start button)) (end (button-end button)))
+          (rename-file file target)
+          (goto-char start)
+          (insert (file-name-base target))
+          (delete-region (point) (+ (point) (- end start)))
+          (move-overlay button start (point))
+          (overlay-put button 'url target)
+          (when (member file zemp-favorites)
+            (setq zemp-favorites (delete file zemp-favorites))
+            (cl-pushnew target zemp-favorites :test #'equal))
+          (zemp--decorate button)
+          (when (eq button zemp-current-track)
+            (setq zemp-current-track-name (file-name-base target))
+            (zemp--sync-playing))
+          (goto-char start)
+          (set-buffer-modified-p nil)
+          (force-mode-line-update)
+          (message "Renamed to %s" (file-name-nondirectory target)))))))
 
 (defun zemp-delete-track ()
   "Confirm before moving the track on the current line to the trash."
@@ -283,6 +512,7 @@
         (when (eq button zemp-current-track) (zemp--release))
         (move-file-to-trash file)
         (when (file-exists-p file) (user-error "Track was not removed"))
+        (setq zemp-favorites (delete file zemp-favorites))
         (let ((inhibit-read-only t))
           (goto-char (button-start button))
           (let ((end (button-end button)))
@@ -402,13 +632,16 @@
              (processp zemp-player-process)
              (process-live-p zemp-player-process))
         (zemp--playing-line cols)
-      (let* ((name (if zemp-path (file-name-nondirectory (directory-file-name zemp-path))
-                     (buffer-name)))
-             (count (format " | %d tracks" zemp--track-count)))
-        (if (> cols (+ 5 (string-width count)))
-            (concat "♫ " (truncate-string-to-width name (- cols 2 (string-width count))
-                                                    nil nil "…") count)
-          (truncate-string-to-width name cols))))))
+      (if (and header-line-format zemp-show-header-line)
+          (truncate-string-to-width (concat " " (buffer-name)) cols)
+        (let* ((name (if zemp-path
+                         (file-name-nondirectory (directory-file-name zemp-path))
+                       (buffer-name)))
+               (count (format " | %d tracks" zemp--track-count)))
+          (if (> cols (+ 5 (string-width count)))
+              (concat "♫ " (truncate-string-to-width name (- cols 2 (string-width count))
+                                                       nil nil "…") count)
+            (truncate-string-to-width name cols)))))))
 
 (defvar-local zemp--display "")
 (put 'zemp--display 'risky-local-variable t)

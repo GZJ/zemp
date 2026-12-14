@@ -37,10 +37,20 @@ Install music player (default mplayer)
   M-x zemp-player-package-set
 #+end_src
 
+* Playlist
+The header shows the directory and track count.  Customize
+=zemp-show-header-line= to hide it.  Playing (▶) and paused (Ⅱ) rows
+stay highlighted while you browse.  Use =M-x zemp-toggle-favorite= to
+toggle a gold star for this session.  Incremental search highlights
+matches in yellow.  On supported local filesystems, removed files
+appear crossed out until you refresh the list.
+
 * hotkey
 - =j=: Move cursor to next track in playlist
 - =k=: Move cursor to previous track in playlist
 - =g=: Update playlist
+- =r=: Rename the local MP3 on the cursor line. Enter the new name
+  without the extension. Existing files are never overwritten.
 - =dd=: Move the MP3 on the cursor line to the trash after a full yes/no
   prompt. The prompt shows the file path. Confirming the playing track
   stops it. Other tracks keep playing. No permanent deletion fallback.
