@@ -4,7 +4,7 @@
 #+OPTIONS: toc:nil
 #+OPTIONS: num:nil
 
-Zemp is a minimalistic music player that play music through buffer. The backend player can be extended by wrapping third-party players.
+Zemp plays local MP3 playlists in Emacs. The default native backend uses miniaudio in the Emacs process. MPV and MPlayer remain optional.
 
 * Installation
 
@@ -16,17 +16,38 @@ Zemp is a minimalistic music player that play music through buffer. The backend 
             :rev :newest))
 #+end_src
 
-* dependencies 
-Install music player (default mplayer)
+* Native playback
+Use Emacs 30.2 or newer with dynamic module support. Check
+=M-: module-file-suffix= before installing. A nil value means you need
+an Emacs build with =--with-modules= or one of the external players.
+
+After loading Zemp, use =M-x zemp-native-install= with a trusted local
+binary matching your OS and Emacs architecture and its expected SHA-256
+hex digest. Install before first playback. Modules run inside Emacs,
+so verify the source of the binary and digest. The installer never
+downloads or executes a binary. On first play Zemp loads the installed
+module from =zemp/native-v1/<system-configuration>/= under your Emacs
+directory, falling back to a module alongside the native Lisp backend.
+
+To build from a source checkout with CMake 3.18+ and a C11 compiler:
+
 #+begin_src sh
-  choco install mplayer
-  scoop install mplayer
+cmake -S native -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+cmake --install build --config Release --prefix .
 #+end_src
-#+begin_src sh
-  apt install mplayer
-  dnf install mplayer
-  pacman -S mplayer
-#+end_src
+
+CMake fetches miniaudio 0.11.26 and checks its SHA-256. For offline
+builds place the same upstream =miniaudio.h= in the build directory.
+The included =emacs-module.h= is the GNU Emacs 30.2 module header.
+The GitHub workflow builds artifacts for Linux, Windows and macOS.
+Version tags prepare a draft release with binaries and checksum files.
+
+Linux needs a working audio backend such as PulseAudio or ALSA.
+In WSL use a Linux module with WSLg audio. Windows uses a DLL.
+To choose another player, install =mpv= or =mplayer= on PATH and use
+=M-x zemp-player-package-set= or set =zemp-player-package= before
+loading Zemp. Switching players stops the current track.
 
 * quick start
 #+begin_src elisp
@@ -90,6 +111,7 @@ show fewer fields. Other playlists display their directory and track count.
 - Click the mode name to cycle Seq, Shuffle, Loop and Repeat.
 - Missing times appear as =--:--=. Seeking needs a known duration.
 
+Native playback samples the audio cursor every 250 ms.
 mpv reports property changes on a persistent JSON IPC connection. On
 Windows, one background PowerShell relay handles both directions per
 track. MPlayer uses software volume and answers slave queries once per
@@ -98,4 +120,10 @@ second. The mode line only reads cached state.
 * Regression tests
 #+begin_src sh
 emacs -Q --batch -L . -l test/zemp-tests.el -f ert-run-tests-batch-and-exit
+#+end_src
+
+With a native module and working audio output, run the muted device test:
+
+#+begin_src sh
+emacs -Q --batch --module-assertions -L . -l test/zemp-native-tests.el -l test/zemp-tests.el -f ert-run-tests-batch-and-exit
 #+end_src

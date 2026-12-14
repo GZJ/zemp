@@ -34,7 +34,7 @@
 
 (ert-deftest zemp-backend-switch ()
   (unwind-protect
-      (dolist (backend '("mpv" "mplayer"))
+      (dolist (backend '("mpv" "mplayer" "native"))
         (setq zemp-player-paused t)
         (customize-set-variable 'zemp-player-package backend)
         (should-not zemp-player-paused)

@@ -5,7 +5,7 @@
 ;; Author: GZJ <gzj00@outlook.com>
 ;; URL: https://github.com/GZJ/zemp
 ;; Keywords: music player
-;; Version: 1.1.0
+;; Version: 1.2.0
 ;; Package-Requires: ((emacs "30.2"))
 
 ;; This program is free software; you can redistribute it and/or modify
@@ -51,7 +51,9 @@
 (defvar zemp-current-track nil)
 (defvar zemp-current-track-name "")
 (defvar zemp-current-track-path "")
-(defvar zemp-player-process nil)
+(defvar zemp-player-process nil
+  "Current playback handle: a native polling timer, external process or nil.")
+(declare-function zemp-native--close "zemp-player-native" (timer))
 (defvar zemp-player-paused nil)
 (defvar zemp-play-mode 'Seq)
 (defconst zemp-play-mode-table '((Seq . zemp-play-seq) (Shuffle . zemp-play-shuffle)
@@ -130,13 +132,17 @@
                          (if star (propertize "★" 'face 'zemp-favorite) " ")))
     (overlay-put button 'help-echo path)))
 
+(defun zemp--playing-p ()
+  (or (timerp zemp-player-process)
+      (and (processp zemp-player-process) (process-live-p zemp-player-process))))
+
 (defun zemp--sync-playing ()
   "Update only the old and new playing rows, independently of point."
   (when (buffer-live-p zemp-active-buffer)
     (with-current-buffer zemp-active-buffer
       (let* ((button zemp-current-track)
              (active (and (overlayp button) (eq (overlay-buffer button) (current-buffer))
-                          (processp zemp-player-process) (process-live-p zemp-player-process)))
+                          (zemp--playing-p)))
              (state (and active (if zemp-player-paused 'zemp-paused 'zemp-playing))))
         (when zemp--playing-row
           (when-let ((old (overlay-get zemp--playing-row 'track)))
@@ -245,6 +251,7 @@
     (setq zemp-player-process nil zemp-player-paused nil zemp-player-state nil)
     (zemp--sync-playing)
     (force-mode-line-update t)
+    (when (timerp proc) (zemp-native--close proc))
     (when (processp proc)
       (when-let ((timer (process-get proc 'status-timer)))
         (cancel-timer timer))
@@ -255,9 +262,9 @@
       (when-let ((socket (process-get proc 'socket)))
         (when (file-exists-p socket) (delete-file socket))))))
 
-(defcustom zemp-player-package "mplayer"
+(defcustom zemp-player-package "native"
   "Playback backend."
-  :type '(choice (const "mplayer") (const "mpv") string)
+  :type '(choice (const "native") (const "mplayer") (const "mpv") string)
   :set (lambda (symbol value)
          (unless (string-match-p "\\`[[:alnum:]_-]+\\'" value) (user-error "Invalid player"))
          (let ((feature (intern (concat "zemp-player-" value))))
@@ -268,7 +275,7 @@
   :group 'zemp)
 
 (defun zemp--send (command)
-  (unless (and zemp-player-process (process-live-p zemp-player-process))
+  (unless (zemp--playing-p)
     (user-error "No playing track"))
   (zemp-player-send-cmd command))
 
@@ -278,7 +285,8 @@
   (unless (derived-mode-p 'zemp-mode)
     (setq zemp-active-buffer nil zemp-current-track nil))
   (setq zemp-player-process (zemp-player-start (expand-file-name track)))
-  (set-process-query-on-exit-flag zemp-player-process nil)
+  (when (processp zemp-player-process)
+    (set-process-query-on-exit-flag zemp-player-process nil))
   (zemp-play-mode-set zemp-play-mode)
   (message "%s" track))
 
@@ -288,7 +296,7 @@
   (zemp--sync-playing)
   (force-mode-line-update t))
 
-(defconst zemp-version "1.1.0"
+(defconst zemp-version "1.2.0"
   "Version number of zemp.")
 ;;;; ---------------------mode key map -------------------
 ;;;;; mode map
@@ -629,8 +637,7 @@
   "Show progress only for the buffer that owns the player."
   (let ((cols (or width (max 1 (- (window-body-width) 2)))))
     (if (and (eq (current-buffer) zemp-active-buffer)
-             (processp zemp-player-process)
-             (process-live-p zemp-player-process))
+             (zemp--playing-p))
         (zemp--playing-line cols)
       (if (and header-line-format zemp-show-header-line)
           (truncate-string-to-width (concat " " (buffer-name)) cols)
@@ -687,15 +694,17 @@
 
 (defun zemp-play-mode-set (mode)
   (setq zemp-play-mode mode)
-  (when (and zemp-player-process (process-live-p zemp-player-process))
+  (when (and (processp zemp-player-process) (process-live-p zemp-player-process))
     (set-process-sentinel zemp-player-process (cdr (assq mode zemp-play-mode-table))))
   (force-mode-line-update t))
 
 (defun zemp-process-run (process action)
   (when (and (eq process zemp-player-process)
-             (memq (process-status process) '(exit signal)))
-    (let ((success (and (eq (process-status process) 'exit)
-                        (zerop (process-exit-status process)))))
+             (or (timerp process)
+                 (and (processp process) (memq (process-status process) '(exit signal)))))
+    (let ((success (or (timerp process)
+                       (and (eq (process-status process) 'exit)
+                            (zerop (process-exit-status process))))))
       (zemp-stop)
       (when (and success (buffer-live-p zemp-active-buffer))
         (with-current-buffer zemp-active-buffer

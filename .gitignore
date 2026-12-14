@@ -1,0 +1,5 @@
+/build*/
+/zemp-native.dll
+/zemp-native.so
+/zemp-native.dylib
+*.elc
