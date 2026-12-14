@@ -67,6 +67,21 @@ Third-party backends must define =zemp-player-start= returning a process,
 =zemp-player-send-cmd= and the playback controls. Zemp owns the process
 and handles its termination.
 
+* Mode line
+The playing playlist shows elapsed/total time, a clickable progress bar,
+progress percentage, player volume and playback mode. Narrow windows
+show fewer fields. Other playlists display their directory and track count.
+
+- Click the play or pause icon to toggle playback. Hover for the title.
+- Click the bar to seek. Scroll over volume to adjust it.
+- Click the mode name to cycle Seq, Shuffle, Loop and Repeat.
+- Missing times appear as =--:--=. Seeking needs a known duration.
+
+mpv reports property changes on a persistent JSON IPC connection. On
+Windows, one background PowerShell relay handles both directions per
+track. MPlayer uses software volume and answers slave queries once per
+second. The mode line only reads cached state.
+
 * Regression tests
 #+begin_src sh
 emacs -Q --batch -L . -l test/zemp-tests.el -f ert-run-tests-batch-and-exit

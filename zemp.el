@@ -53,12 +53,38 @@
 (defvar zemp-play-mode 'Seq)
 (defconst zemp-play-mode-table '((Seq . zemp-play-seq) (Shuffle . zemp-play-shuffle)
                                 (Loop . zemp-play-loop) (Repeat . zemp-play-repeat)))
+(defvar zemp-player-state nil
+  "Latest :position and :duration in seconds, and :volume in percent.")
+(defvar-local zemp--track-count 0)
+
+(defun zemp--report (player key value)
+  "Ignore delayed replies from previous tracks."
+  (when (eq player zemp-player-process)
+    (if (eq key :paused)
+        (setq zemp-player-paused value)
+      (setq zemp-player-state (plist-put zemp-player-state key value)))
+    (when (buffer-live-p zemp-active-buffer)
+      (with-current-buffer zemp-active-buffer (force-mode-line-update)))))
+
+(defun zemp--read-lines (proc text handler)
+  "Keep partial replies until a complete line arrives."
+  (let ((input (concat (process-get proc 'pending) text)) (start 0))
+    (while (string-match "\r?\n" input start)
+      (let ((line (substring input start (match-beginning 0))))
+        (setq start (match-end 0))
+        (funcall handler proc line)))
+    (process-put proc 'pending (substring input start))))
+
 (defun zemp-stop ()
   (interactive)
   (let ((proc zemp-player-process))
-    (setq zemp-player-process nil zemp-player-paused nil)
+    (setq zemp-player-process nil zemp-player-paused nil zemp-player-state nil)
     (force-mode-line-update t)
     (when (processp proc)
+      (when-let ((timer (process-get proc 'status-timer)))
+        (cancel-timer timer))
+      (when-let ((ipc (process-get proc 'ipc)))
+        (when (process-live-p ipc) (delete-process ipc)))
       (set-process-sentinel proc #'ignore)
       (when (process-live-p proc) (delete-process proc))
       (when-let ((socket (process-get proc 'socket)))
@@ -193,7 +219,7 @@
         (old (and (eq zemp-active-buffer (current-buffer)) zemp-current-track
                   (button-get zemp-current-track 'url)))
         (inhibit-read-only t))
-    (setq-local zemp-path path)
+    (setq-local zemp-path path zemp--track-count (length tracks))
     (add-hook 'kill-buffer-hook #'zemp--release nil t)
     (add-hook 'change-major-mode-hook #'zemp--release nil t)
     (remove-overlays)
@@ -244,36 +270,110 @@
 (defun zemp-playlist-next () (interactive) (zemp--step 1))
 
 ;;;;; modeline
-(defvar zemp-modeline-play-map)
-(defvar zemp-modeline-playmode-map)
+(declare-function zemp-volumn-decrease "zemp-player-mplayer" ())
+(declare-function zemp-volumn-increase "zemp-player-mplayer" ())
+(declare-function zemp-seek-percent "zemp-player-mplayer" (percent))
 
-(defun zemp--modeline-status ()
-  "Show playback only in the playlist owning the running player."
-  (if (and (eq (current-buffer) zemp-active-buffer)
-           (processp zemp-player-process)
-           (process-live-p zemp-player-process))
-      (list (propertize "play" 'mouse-face 'mode-line-highlight
-                        'keymap zemp-modeline-play-map)
-            " | ♬ " 'zemp-current-track-name)
-    '("%b")))
-
-(defun zemp-modeline ()
-  (setq-local mode-line-format
-              '((:eval (propertize (concat "mode:" (symbol-name zemp-play-mode))
-                                   'mouse-face 'mode-line-highlight
-                                   'keymap zemp-modeline-playmode-map))
-                " | " (:eval (zemp--modeline-status)))))
+(defun zemp--seek-click (event)
+  (interactive "e")
+  (when-let* ((hit (posn-string (event-start event)))
+              (percent (get-text-property (cdr hit) 'zemp-percent (car hit))))
+    (zemp-seek-percent percent)))
 
 (defvar zemp-modeline-play-map
   (let ((map (make-sparse-keymap)))
-    (define-key map [mode-line down-mouse-1] 'zemp-toggle)
+    (define-key map [mode-line down-mouse-1] #'zemp-toggle)
     map))
 
 (defvar zemp-modeline-playmode-map
   (let ((map (make-sparse-keymap)))
-    (define-key map [mode-line down-mouse-1] 'zemp-play-mode-toggle)
+    (define-key map [mode-line down-mouse-1] #'zemp-play-mode-toggle)
     map))
 
+(defvar zemp--seek-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mode-line down-mouse-1] #'zemp--seek-click)
+    map))
+
+(defvar zemp--volume-map
+  (let ((map (make-sparse-keymap)))
+    (dolist (event '(wheel-up mouse-4))
+      (define-key map (vector 'mode-line event) #'zemp-volumn-increase))
+    (dolist (event '(wheel-down mouse-5))
+      (define-key map (vector 'mode-line event) #'zemp-volumn-decrease))
+    map))
+
+(defun zemp--control (label map hint)
+  (propertize label 'mouse-face 'mode-line-highlight 'help-echo hint 'keymap map))
+
+(defun zemp--clock (seconds)
+  (if (and (numberp seconds) (>= seconds 0))
+      (format "%02d:%02d" (/ (floor seconds) 60) (% (floor seconds) 60))
+    "--:--"))
+
+(defun zemp--bar (ratio width)
+  (let* ((last (1- width))
+         (dot (round (* ratio last)))
+         (bar (zemp--control (make-string width ?━) zemp--seek-map "Click to seek")))
+    (aset bar dot ?●)
+    (dotimes (i width)
+      (put-text-property i (1+ i) 'zemp-percent (/ (* 100.0 i) last) bar))
+    bar))
+
+(defun zemp--playing-line (width)
+  "Build a mode line from cached values only.  WIDTH is in columns."
+  (let* ((pos (plist-get zemp-player-state :position))
+         (duration (plist-get zemp-player-state :duration))
+         (volume (plist-get zemp-player-state :volume))
+         (ratio (and pos duration (> duration 0) (min 1.0 (max 0.0 (/ (float pos) duration)))))
+         (play (zemp--control (if zemp-player-paused "Ⅱ" "▶")
+                              zemp-modeline-play-map
+                              (concat zemp-current-track-name " — click to pause/resume")))
+         (clock (concat play " " (zemp--clock pos)))
+         (times (concat clock "/" (zemp--clock duration)))
+         (pct (if ratio (format " %d%%" (round (* 100 ratio))) ""))
+         (vol (if volume
+                  (zemp--control (format " 🔊%d%%" (round volume))
+                                 zemp--volume-map "Scroll to change volume")
+                ""))
+         (mode (zemp--control (concat " " (symbol-name zemp-play-mode))
+                              zemp-modeline-playmode-map "Click to change play mode"))
+         (tail (concat pct vol mode))
+         (room (- width (string-width times) 1))
+         (size (- room (string-width tail))))
+    (cond
+     ((and ratio (>= size 5))
+      (concat times " " (zemp--bar ratio (min 11 size)) tail))
+     ((and ratio (>= (- room (string-width vol)) 5))
+      (concat times " " (zemp--bar ratio (min 7 (- room (string-width vol)))) vol))
+     ((>= width (string-width (concat times tail))) (concat times tail))
+     ((>= width (string-width (concat times pct))) (concat times pct))
+     ((>= width (string-width times)) times)
+     (t clock))))
+
+(defun zemp--modeline-status (&optional width)
+  "Show progress only for the buffer that owns the player."
+  (let ((cols (or width (max 1 (- (window-body-width) 2)))))
+    (if (and (eq (current-buffer) zemp-active-buffer)
+             (processp zemp-player-process)
+             (process-live-p zemp-player-process))
+        (zemp--playing-line cols)
+      (let* ((name (if zemp-path (file-name-nondirectory (directory-file-name zemp-path))
+                     (buffer-name)))
+             (count (format " | %d tracks" zemp--track-count)))
+        (if (> cols (+ 5 (string-width count)))
+            (concat "♫ " (truncate-string-to-width name (- cols 2 (string-width count))
+                                                    nil nil "…") count)
+          (truncate-string-to-width name cols))))))
+
+(defvar-local zemp--display "")
+(put 'zemp--display 'risky-local-variable t)
+
+(defun zemp-modeline ()
+  ;; Indirect strings keep percent signs literal and preserve mouse bindings.
+  (setq-local mode-line-format
+              '((:eval (progn (setq zemp--display (zemp--modeline-status))
+                              'zemp--display)))))
 
 ;;;; --------------- play mode --------------------
 ;;;;; set play mode
