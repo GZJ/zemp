@@ -396,7 +396,7 @@
 
 (defun zemp-playlist-init (path)
   (unless (derived-mode-p 'zemp-mode) (user-error "Not a playlist"))
-  (let ((tracks (zemp-get-mp3 path))
+  (let ((tracks (zemp--audio-files path))
         (old (and (eq zemp-active-buffer (current-buffer)) zemp-current-track
                   (button-get zemp-current-track 'url)))
         (faces (make-hash-table :test 'equal))
@@ -426,6 +426,16 @@
 (defun zemp-get-mp3 (path)
   (cl-remove-if-not #'file-regular-p (directory-files path t "\\.[mM][pP]3\\'")))
 
+(defconst zemp--audio-extensions
+  '("mp3" "wav" "flac" "webm" "opus" "ogg" "oga" "m4a" "aac" "wma" "mka"))
+
+(defun zemp--audio-file-p (file)
+  (and (member (downcase (or (file-name-extension file) "")) zemp--audio-extensions)
+       (file-regular-p file)))
+
+(defun zemp--audio-files (path)
+  (cl-remove-if-not #'zemp--audio-file-p (directory-files path t)))
+
 (defun zemp--activate (button)
   (let ((file (button-get button 'url)))
     (unless (file-regular-p file)
@@ -449,8 +459,7 @@
        (stringp file) (not (file-remote-p file))
        (equal (file-name-directory file) (file-name-as-directory zemp-path))
        (equal (file-truename file) file)
-       (not (file-symlink-p file)) (file-regular-p file)
-       (equal (downcase (or (file-name-extension file) "")) "mp3")))
+       (not (file-symlink-p file)) (zemp--audio-file-p file)))
 
 (defun zemp--rename-target (file name)
   (let* ((ext (file-name-extension file t))
@@ -464,12 +473,12 @@
     (expand-file-name (concat base ext) (file-name-directory file))))
 
 (defun zemp-rename-track ()
-  "Rename the file on the cursor line, preserving the MP3 extension."
+  "Rename the file on the cursor line, preserving the original extension."
   (interactive)
   (let* ((button (button-at (line-beginning-position)))
          (file (and button (button-get button 'url))))
     (unless (zemp--deletable-track-p button file)
-      (user-error "Select an existing local MP3 track"))
+      (user-error "Select an existing local audio track"))
     (let* ((id (file-attribute-file-identifier (file-attributes file)))
            (name (read-string "New track name: " (file-name-base file)))
            (target (zemp--rename-target file name)))
@@ -481,7 +490,7 @@
                   (find-buffer-visiting target))
           (user-error "Target already exists: %s" target))
         (when (find-buffer-visiting file)
-          (user-error "Close the buffer visiting this MP3 first"))
+          (user-error "Close the buffer visiting this track first"))
         ;; A player may lock the file on Windows.  Do not stop playback
         ;; or touch the playlist unless the filesystem accepts the rename.
         (let ((inhibit-quit t) (inhibit-read-only t)
@@ -512,7 +521,7 @@
          (use-short-answers nil)
          (use-dialog-box nil))
     (unless (zemp--deletable-track-p button file)
-      (user-error "Select an existing local MP3 track"))
+      (user-error "Select an existing local audio track"))
     (let ((id (file-attribute-file-identifier (file-attributes file))))
       (when (yes-or-no-p (format "Move this music file to the trash? %s " file))
         ;; While prompting, a sentinel may advance playback or refresh the list.

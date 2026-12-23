@@ -20,11 +20,26 @@ static ma_engine engine;
 static ma_sound sound;
 static bool opened;
 
+#ifdef ZEMP_FFMPEG
+#include "zemp-ffmpeg.h"
+#define ZEMP_ENTRY "zemp-ffmpeg--call"
+#else
+#define ZEMP_ENTRY "zemp-native--call"
+#endif
+
+static void close_engine(void)
+{
+    ma_engine_uninit(&engine);
+#ifdef ZEMP_FFMPEG
+    ma_resource_manager_uninit(&ff_manager);
+#endif
+}
+
 static void close_track(void)
 {
     if (opened) {
         ma_sound_uninit(&sound);
-        ma_engine_uninit(&engine);
+        close_engine();
         opened = false;
     }
 }
@@ -32,7 +47,19 @@ static void close_track(void)
 static ma_result open_track(const char *path)
 {
     close_track();
-    ma_result rc = ma_engine_init(NULL, &engine);
+    ma_engine_config cfg = ma_engine_config_init();
+#ifdef ZEMP_FFMPEG
+    ma_resource_manager_config rm = ma_resource_manager_config_init();
+    rm.ppCustomDecodingBackendVTables = ff_backends;
+    rm.customDecodingBackendCount = 1;
+    ma_result init = ma_resource_manager_init(&rm, &ff_manager);
+    if (init != MA_SUCCESS) return init;
+    cfg.pResourceManager = &ff_manager;
+#endif
+    ma_result rc = ma_engine_init(&cfg, &engine);
+#ifdef ZEMP_FFMPEG
+    if (rc != MA_SUCCESS) ma_resource_manager_uninit(&ff_manager);
+#endif
     if (rc != MA_SUCCESS) return rc;
     const ma_uint32 flags = MA_SOUND_FLAG_STREAM | MA_SOUND_FLAG_NO_SPATIALIZATION;
 #ifdef _WIN32
@@ -46,7 +73,7 @@ static ma_result open_track(const char *path)
 #else
     rc = ma_sound_init_from_file(&engine, path, flags, NULL, NULL, &sound);
 #endif
-    if (rc != MA_SUCCESS) ma_engine_uninit(&engine);
+    if (rc != MA_SUCCESS) close_engine();
     else opened = true;
     return rc;
 }
@@ -115,7 +142,7 @@ EXPORT int emacs_module_init(struct emacs_runtime *runtime)
     emacs_env *e = runtime->get_environment(runtime);
     if (e->size < (ptrdiff_t)sizeof *e) return 2;
     emacs_value binding[] = {
-        e->intern(e, "zemp-native--call"),
+        e->intern(e, ZEMP_ENTRY),
         e->make_function(e, 2, 2, dispatch, "Run a Zemp audio operation.", NULL)
     };
     e->funcall(e, e->intern(e, "fset"), 2, binding);

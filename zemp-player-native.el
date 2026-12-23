@@ -13,13 +13,43 @@
 (defvar zemp-native-volume 70 "Native playback volume, in percent.")
 (require 'zemp-native-manager)
 
+(declare-function zemp-ffmpeg--call "ext:zemp-ffmpeg" (operation value))
+(defcustom zemp-native-ffmpeg-fallback t
+  "Retry unsupported audio with the optional local FFmpeg module."
+  :type 'boolean :group 'zemp)
+
+(defvar zemp-native--decoder 'zemp-native--call)
+
+(defun zemp-native--dispatch (operation value)
+  (funcall zemp-native--decoder operation value))
+
+(defun zemp-native--open (track)
+  "Try the built-in decoder first for every TRACK, regardless of suffix."
+  (setq zemp-native--decoder 'zemp-native--call)
+  (condition-case err
+      (zemp-native--call 'open track)
+    (error
+     ;; The pinned 1.2.0 module exposes ma_result_description as an error.
+     ;; Do not retry path, device or other initialization failures.
+     (unless (and zemp-native-ffmpeg-fallback
+                  (member (cadr err) '("Invalid file" "Format not supported"
+                                       "No backend" "Not implemented")))
+       (signal (car err) (cdr err)))
+     (unless (fboundp 'zemp-ffmpeg--call)
+       (let ((file (expand-file-name (concat "ffmpeg/zemp-ffmpeg" module-file-suffix)
+                                     (zemp-native--root))))
+         (unless (file-regular-p file) (signal (car err) (cdr err)))
+         (module-load file)))
+     (zemp-ffmpeg--call 'open track)
+     (setq zemp-native--decoder 'zemp-ffmpeg--call))))
+
 (defun zemp-native--close (timer)
   (cancel-timer timer)
-  (zemp-native--call 'close nil)
+  (zemp-native--dispatch 'close nil)
   (remove-hook 'kill-emacs-hook #'zemp-stop))
 
 (defun zemp-native--status ()
-  (pcase-let ((`(,position ,duration ,ended) (zemp-native--call 'status nil)))
+  (pcase-let ((`(,position ,duration ,ended) (zemp-native--dispatch 'status nil)))
     (setq zemp-player-state (list :position position :duration (and (> duration 0) duration)
                                   :volume zemp-native-volume))
     ended))
@@ -42,9 +72,9 @@
   (let (timer ready)
     (unwind-protect
         (progn
-          (zemp-native--call 'open track)
-          (zemp-native--call 'volume (/ zemp-native-volume 100.0))
-          (zemp-native--call 'start nil)
+          (zemp-native--open track)
+          (zemp-native--dispatch 'volume (/ zemp-native-volume 100.0))
+          (zemp-native--dispatch 'start nil)
           (zemp-native--status)
           (setq timer (run-at-time 0.25 0.25 (lambda () (zemp-native--poll timer))))
           (add-hook 'kill-emacs-hook #'zemp-stop)
@@ -52,14 +82,14 @@
           timer)
       (unless ready
         (when timer (cancel-timer timer))
-        (zemp-native--call 'close nil)))))
+        (zemp-native--dispatch 'close nil)))))
 
 (defun zemp-native--check ()
   (unless (timerp zemp-player-process) (user-error "No native track playing")))
 
 (defun zemp-player-send-cmd (cmd)
   (zemp-native--check)
-  (zemp-native--call cmd nil))
+  (zemp-native--dispatch cmd nil))
 
 (defun zemp-pause ()
   (interactive)
@@ -74,7 +104,7 @@
 (defun zemp-native--seek (seconds)
   (zemp-native--check)
   (let ((duration (plist-get zemp-player-state :duration)))
-    (zemp-native--call 'seek (float (max 0 (min seconds (or duration seconds)))))))
+    (zemp-native--dispatch 'seek (float (max 0 (min seconds (or duration seconds)))))))
 
 (defun zemp-seek-percent (percent)
   (zemp-native--check)
@@ -94,7 +124,7 @@
   (interactive "nVolume: ")
   (zemp-native--check)
   (let ((volume (min 100 (max 0 num))))
-    (zemp-native--call 'volume (/ volume 100.0))
+    (zemp-native--dispatch 'volume (/ volume 100.0))
     (setq zemp-native-volume volume)
     (zemp--report zemp-player-process :volume volume)))
 

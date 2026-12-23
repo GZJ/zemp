@@ -4,7 +4,7 @@
 #+OPTIONS: toc:nil
 #+OPTIONS: num:nil
 
-Zemp plays local MP3 playlists in Emacs. The default native backend uses miniaudio in the Emacs process. MPV and MPlayer remain optional.
+Zemp plays local audio playlists in Emacs. The default native backend uses miniaudio in the Emacs process. MPV and MPlayer remain optional.
 
 * Installation
 
@@ -97,13 +97,46 @@ toggle a gold star for this session.  Incremental search highlights
 matches in yellow.  On supported local filesystems, removed files
 appear crossed out until you refresh the list.
 
+** Optional FFmpeg fallback
+Zemp first opens each track with the stock miniaudio module. For unsupported
+input it can retry with a locally built FFmpeg extension. The extension
+decodes on the miniaudio streaming worker, using the same device controls.
+No subprocess, temporary audio file or change to the original is needed.
+Set =zemp-native-ffmpeg-fallback= to nil to disable automatic retries.
+Device failures and errors during playback do not trigger a retry.
+
+The playlist includes MP3, WAV, FLAC, WebM, Opus, Ogg, OGA, M4A, AAC,
+WMA and MKA. Actual codec support depends on your installed decoders.
+The optional extension is separate from the pinned native downloads.
+Build with FFmpeg development libraries (tested with 7.1 and 9.1):
+
+#+begin_src sh
+cmake -S native -B build -DZEMP_FFMPEG=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+#+end_src
+
+If needed, pass =-DCMAKE_PREFIX_PATH=/path/to/ffmpeg= containing =include=
+and =lib=. Place =zemp-ffmpeg= with its platform suffix under
+=zemp/native-v1/<system-configuration>/ffmpeg/= in =user-emacs-directory=.
+On Windows place =zemp-ffmpeg-core.dll= and the matching avformat, avcodec,
+avutil and swresample DLLs there too. On Unix the dynamic linker must find
+the corresponding shared libraries. Restart Emacs after replacing a loaded
+module. Update these local libraries separately from the pinned player.
+
+To test, set =ZEMP_FFMPEG_TEST= to the absolute path of a seekable WebM/Opus
+track over three seconds long. The muted test uses a copy named as MP3.
+
+#+begin_src sh
+emacs -Q --batch --module-assertions -L . -L test -l zemp-ffmpeg-tests -f ert-run-tests-batch-and-exit
+#+end_src
+
 * hotkey
 - =j=: Move cursor to next track in playlist
 - =k=: Move cursor to previous track in playlist
 - =g=: Update playlist
-- =r=: Rename the local MP3 on the cursor line. Enter the new name
+- =r=: Rename the local track on the cursor line. Enter the new name
   without the extension. Existing files are never overwritten.
-- =dd=: Move the MP3 on the cursor line to the trash after a full yes/no
+- =dd=: Move the track on the cursor line to the trash after a full yes/no
   prompt. The prompt shows the file path. Confirming the playing track
   stops it. Other tracks keep playing. No permanent deletion fallback.
 - =n= or =J=: Move cursor to next track and play
