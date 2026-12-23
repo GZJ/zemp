@@ -65,15 +65,16 @@
   (and (file-regular-p target)
        (equal (zemp-native--hash target) (cdr (zemp-native--asset)))))
 
-(defun zemp-native--fetch (url file)
+(defun zemp-native--fetch (url file &optional large)
   "Fetch URL without sending browser cookies or requiring the GitHub CLI."
   (let ((curl (executable-find "curl")))
     (if curl
         (unless (eq 0 (call-process curl nil nil nil "-q" "--fail" "--silent"
                                     "--location" "--proto" "=https" "--proto-redir"
-                                    "=https" "--max-time" "60" "--max-filesize"
-                                    "16777216" "--output" file url))
-          (user-error "Zemp download failed. Check connectivity and retry M-x zemp-native-install"))
+                                    "=https" "--max-time" (if large "600" "60")
+                                    "--max-filesize" (if large "134217728" "16777216")
+                                    "--output" file url))
+          (user-error "Zemp download failed. Check connectivity and retry"))
       (let ((url-request-extra-headers nil)
             (url-privacy-level 'paranoid))
         (url-copy-file url file t)))))

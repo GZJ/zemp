@@ -99,7 +99,7 @@ appear crossed out until you refresh the list.
 
 ** Optional FFmpeg fallback
 Zemp first opens each track with the stock miniaudio module. For unsupported
-input it can retry with a locally built FFmpeg extension. The extension
+input it can retry with an optional FFmpeg extension. The extension
 decodes on the miniaudio streaming worker, using the same device controls.
 No subprocess, temporary audio file or change to the original is needed.
 Set =zemp-native-ffmpeg-fallback= to nil to disable automatic retries.
@@ -107,7 +107,25 @@ Device failures and errors during playback do not trigger a retry.
 
 The playlist includes MP3, WAV, FLAC, WebM, Opus, Ogg, OGA, M4A, AAC,
 WMA and MKA. Actual codec support depends on your installed decoders.
-The optional extension is separate from the pinned native downloads.
+On Windows x64, the first unsupported track prompts separately for the
+FFmpeg extension and then resumes opening that track. You can also run
+=M-x zemp-ffmpeg-install= to install or verify it before playback.
+The first download is about 101 MiB. Emacs waits while it downloads.
+Zemp fetches the two module DLLs from =GZJ/zemp= release =ffmpeg-v1.0.0=
+and the FFmpeg 9.1 shared ZIP from =GyanD/codexffmpeg=. Windows =tar.exe=
+extracts four runtime DLLs after SHA-256 verification. Zemp verifies all
+six DLLs before installation and on first load in each Emacs session.
+
+Files live under =zemp/native-v1/<system-configuration>/ffmpeg-v1.0.0/=
+in =user-emacs-directory=. Keep that directory free of extra files.
+If verification fails, close Emacs, move the affected directory aside
+and run =M-x zemp-ffmpeg-install= again. Delete the sibling
+=ffmpeg-approved= file to revoke consent for future downloads.
+=zemp-native-auto-install= and =zemp-native-auto-update= control both
+installers. An existing local build stays in use until you opt into
+managed FFmpeg installation. Other platforms use local builds.
+
+*** Building the optional extension locally
 Build with FFmpeg development libraries (tested with 7.1 and 9.1):
 
 #+begin_src sh

@@ -12,6 +12,7 @@
 
 (defvar zemp-native-volume 70 "Native playback volume, in percent.")
 (require 'zemp-native-manager)
+(require 'zemp-ffmpeg-manager)
 
 (declare-function zemp-ffmpeg--call "ext:zemp-ffmpeg" (operation value))
 (defcustom zemp-native-ffmpeg-fallback t
@@ -36,10 +37,10 @@
                                        "No backend" "Not implemented")))
        (signal (car err) (cdr err)))
      (unless (fboundp 'zemp-ffmpeg--call)
-       (let ((file (expand-file-name (concat "ffmpeg/zemp-ffmpeg" module-file-suffix)
-                                     (zemp-native--root))))
-         (unless (file-regular-p file) (signal (car err) (cdr err)))
-         (module-load file)))
+       (let ((file (zemp-ffmpeg--resolve)))
+         (unless file (signal (car err) (cdr err)))
+         (module-load file)
+         (unless (fboundp 'zemp-ffmpeg--call) (error "Invalid Zemp FFmpeg module"))))
      (zemp-ffmpeg--call 'open track)
      (setq zemp-native--decoder 'zemp-ffmpeg--call))))
 
